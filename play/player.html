@@ -1,0 +1,805 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<title>M3Lite</title>
+<script src="https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js"></script>
+<style>
+  *{margin:0;padding:0;box-sizing:border-box}
+  html,body{width:100%;height:100%;background:#000;overflow:hidden;
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+    -webkit-font-smoothing:antialiased;-webkit-tap-highlight-color:transparent}
+  #playerCnt{position:relative;width:100%;height:100%;background:#000}
+  video{width:100%;height:100%;display:block;background:#000;object-fit:contain}
+
+  /* 顶部信息条 */
+  .topbar{
+    position:absolute;left:0;right:0;top:0;z-index:8;
+    display:flex;align-items:center;gap:10px;padding:10px 14px;
+    background:linear-gradient(180deg,rgba(0,0,0,.72),rgba(0,0,0,0));
+    opacity:0;transition:opacity .22s;pointer-events:none;
+  }
+  .topbar.show{opacity:1;pointer-events:auto}
+  .title{font-size:13px;color:#fff;font-weight:600;overflow:hidden;
+    text-overflow:ellipsis;white-space:nowrap;flex:1;text-shadow:0 1px 3px rgba(0,0,0,.8)}
+  .tag{font-size:11px;padding:3px 8px;border-radius:5px;
+    background:rgba(255,255,255,.14);color:#d8dee9;backdrop-filter:blur(6px);white-space:nowrap}
+
+  /* 中央状态 */
+  .center{position:absolute;inset:0;display:grid;place-items:center;z-index:6;pointer-events:none}
+  .spin{width:34px;height:34px;border-radius:50%;
+    border:2.5px solid rgba(255,255,255,.18);border-top-color:#4f8cff;
+    animation:sp .8s linear infinite}
+  @keyframes sp{to{transform:rotate(360deg)}}
+  .msg{color:#c9d2e0;font-size:12.5px;text-align:center;line-height:1.9;max-width:82%}
+  .msg b{display:block;color:#fff;font-size:14px;margin-bottom:6px}
+
+  /* 错误层 */
+  .err{position:absolute;inset:0;z-index:9;display:none;place-items:center;
+    background:rgba(0,0,0,.88);padding:24px;text-align:center}
+  .err h4{color:#fff;font-size:14.5px;margin-bottom:9px;font-weight:600}
+  .err p{color:#8b95a8;font-size:12px;line-height:1.85;max-width:400px;margin:0 auto 16px}
+  .err button{
+    background:linear-gradient(135deg,#4f8cff,#6d7cff);color:#fff;border:0;
+    padding:9px 24px;border-radius:8px;font-size:13px;font-weight:600;cursor:pointer;
+    font-family:inherit;box-shadow:0 4px 14px rgba(79,140,255,.3)
+  }
+  .err button:active{transform:scale(.97)}
+
+  /* 控制条 */
+  .ctrl{
+    position:absolute;left:0;right:0;bottom:0;z-index:8;
+    background:linear-gradient(0deg,rgba(0,0,0,.82),rgba(0,0,0,0));
+    padding:26px 14px 10px;opacity:0;transition:opacity .22s;
+  }
+  .ctrl.show{opacity:1}
+  .progress{position:relative;height:16px;display:flex;align-items:center;cursor:pointer;margin-bottom:4px}
+  .ptrack{position:relative;width:100%;height:3px;border-radius:2px;background:rgba(255,255,255,.22);overflow:visible}
+  .pbuf{position:absolute;left:0;top:0;height:100%;background:rgba(255,255,255,.32);border-radius:2px;width:0}
+  .pplay{position:absolute;left:0;top:0;height:100%;background:#4f8cff;border-radius:2px;width:0}
+  .pdot{
+    position:absolute;top:50%;left:0;width:11px;height:11px;border-radius:50%;
+    background:#fff;transform:translate(-50%,-50%);box-shadow:0 1px 5px rgba(0,0,0,.6);
+    opacity:0;transition:opacity .15s
+  }
+  .progress:hover .pdot,.progress.drag .pdot{opacity:1}
+  .progress:hover .ptrack{height:4px}
+
+  .btns{display:flex;align-items:center;gap:12px}
+  .btn{
+    background:none;border:0;color:#fff;cursor:pointer;padding:5px;
+    display:inline-grid;place-items:center;opacity:.92;transition:opacity .15s;
+    flex:0 0 auto;
+  }
+  .btn:hover{opacity:1}
+  .btn svg{width:19px;height:19px;fill:currentColor;display:block}
+  .btn.play svg{width:23px;height:23px}
+  .time{font-size:11.5px;color:#c3cbd8;font-variant-numeric:tabular-nums;
+    white-space:nowrap;letter-spacing:.2px}
+  .spacer{flex:1}
+  .rate{font-size:11.5px;color:#c3cbd8;padding:3px 8px;border-radius:5px;
+    background:rgba(255,255,255,.1);cursor:pointer;font-variant-numeric:tabular-nums}
+  .volwrap{display:flex;align-items:center;gap:6px;flex:0 0 auto}
+  .volwrap .btn{flex:0 0 auto;width:29px;height:29px}
+  .vol{width:0;overflow:hidden;transition:width .2s;flex:0 0 auto}
+  .volwrap:hover .vol,.volwrap:focus-within .vol{width:64px}
+  .vol input{width:64px;height:3px;-webkit-appearance:none;appearance:none;
+    background:rgba(255,255,255,.3);border-radius:2px;outline:none}
+  .vol input::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;
+    border-radius:50%;background:#fff;cursor:pointer}
+
+  /* 移动端 */
+  @media(max-width:760px){
+    .ctrl{padding:22px 10px 8px}
+    .btn svg{width:17px;height:17px}
+    .btn.play svg{width:21px;height:21px}
+    .btns{gap:9px}
+    .time{font-size:11px}
+    .volwrap{display:none}
+    .topbar{padding:8px 10px}
+    .title{font-size:12px}
+  }
+</style>
+</head>
+<body>
+<div id="playerCnt">
+  <video id="v" playsinline webkit-playsinline x5-playsinline preload="metadata"></video>
+
+  <div class="topbar" id="topbar">
+    <span class="title" id="title"></span>
+    <span class="tag" id="tag" style="display:none"></span>
+  </div>
+
+  <div class="center" id="center"><div class="spin"></div></div>
+
+  <div class="err" id="err">
+    <div>
+      <h4 id="errTitle">播放失败</h4>
+      <p id="errMsg"></p>
+      <button onclick="MACP.retry()">重新加载</button>
+    </div>
+  </div>
+
+  <div class="ctrl" id="ctrl">
+    <div class="progress" id="progress">
+      <div class="ptrack">
+        <div class="pbuf" id="pbuf"></div>
+        <div class="pplay" id="pplay"></div>
+        <div class="pdot" id="pdot"></div>
+      </div>
+    </div>
+    <div class="btns">
+      <button class="btn play" id="btnPlay" title="播放/暂停">
+        <svg viewBox="0 0 24 24"><path id="iconPlay" d="M8 5v14l11-7z"/></svg>
+      </button>
+      <button class="btn" id="btnBack10" title="后退 10 秒">
+        <svg viewBox="0 0 24 24"><path d="M12 5V1L7 6l5 5V7a5 5 0 1 1-5 5H5a7 7 0 1 0 7-7z"/><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Arial,sans-serif" font-weight="700" fill="currentColor">10</text></svg>
+      </button>
+      <button class="btn" id="btnFwd10" title="前进 10 秒">
+        <svg viewBox="0 0 24 24"><path d="M12 5V1l5 5-5 5V7a5 5 0 1 0 5 5h2a7 7 0 1 1-7-7z"/><text x="12" y="15.5" text-anchor="middle" font-size="7" font-family="Arial,sans-serif" font-weight="700" fill="currentColor">10</text></svg>
+      </button>
+      <span class="time" id="time">00:00 / 00:00</span>
+      <span class="spacer"></span>
+      <span class="rate" id="rate">1.0x</span>
+      <div class="volwrap">
+        <button class="btn" id="btnMute" title="静音">
+          <svg viewBox="0 0 24 24"><path id="iconVol" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+        </button>
+        <div class="vol"><input type="range" id="vol" min="0" max="1" step="0.05" value="1"></div>
+      </div>
+      <button class="btn" id="btnFull" title="全屏">
+        <svg viewBox="0 0 24 24"><path d="M7 14H5v5h5v-2H7v-3zm-2-4h2V7h3V5H5v5zm12 7h-3v2h5v-5h-2v3zM14 5v2h3v3h2V5h-5z"/></svg>
+      </button>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  'use strict';
+
+  var $ = function (id) { return document.getElementById(id); };
+  var video = $('v');
+  var hls = null;
+  var cfg = null;
+  var retryCount = 0;
+
+  /* ============ 与苹果CMS父页通信 ============ */
+  // 官方约定：parent.MacPlayer.PlayUrl / PlayLinkNext / PlayLinkPre
+  function getParent() {
+    try { return window.parent !== window ? window.parent : null; } catch (e) { return null; }
+  }
+  function getPlayUrl() {
+    var p = getParent();
+    // 0) PHP 注入（macphp.php 传参，优先级最高）
+    try {
+      if (window.MACP_PARAMS && window.MACP_PARAMS.url) {
+        return String(window.MACP_PARAMS.url);
+      }
+    } catch (e) {}
+    // 1) 官方标准
+    try {
+      if (p && p.MacPlayer && p.MacPlayer.PlayUrl) return String(p.MacPlayer.PlayUrl);
+    } catch (e) {}
+    // 2) 部分模板用 player_aaaa
+    try {
+      if (p && p.player_aaaa && p.player_aaaa.url) return String(p.player_aaaa.url);
+    } catch (e) {}
+    // 3) 独立调试：地址栏参数
+    try {
+      var sp = new URLSearchParams(location.search);
+      var u = sp.get('url') || sp.get('playurl');
+      if (u) return decodeURIComponent(u);
+    } catch (e) {}
+    return '';
+  }
+  function getTitle() {
+    try {
+      if (window.MACP_PARAMS && window.MACP_PARAMS.title) return String(window.MACP_PARAMS.title);
+    } catch (e) {}
+    var p = getParent();
+    try {
+      if (p && p.MacPlayer) {
+        return String(p.MacPlayer.PlayName || p.MacPlayer.vodName || '');
+      }
+    } catch (e) {}
+    try {
+      var sp = new URLSearchParams(location.search);
+      return sp.get('title') || '';
+    } catch (e) { return ''; }
+  }
+  function getNextUrl() {
+    try {
+      if (window.MACP_PARAMS && window.MACP_PARAMS.next) return String(window.MACP_PARAMS.next);
+    } catch (e) {}
+    var p = getParent();
+    try {
+      if (p && p.MacPlayer && p.MacPlayer.PlayLinkNext) return String(p.MacPlayer.PlayLinkNext);
+    } catch (e) {}
+    return '';
+  }
+  function notifyParent(act, extra) {
+    var p = getParent();
+    if (!p) return;
+    try {
+      // 苹果CMS 通过 postMessage 上报播放事件（部分版本支持）
+      var msg = { type: 'mac_player_event', act: act };
+      if (extra) for (var k in extra) msg[k] = extra[k];
+      p.postMessage(msg, '*');
+    } catch (e) {}
+  }
+
+  /* ============ 提示层 ============ */
+  function showCenter(html) {
+    $('center').innerHTML = html;
+    $('center').style.display = 'grid';
+  }
+  function hideCenter() {
+    $('center').style.display = 'none';
+  }
+  function showErr(title, msg) {
+    $('errTitle').textContent = title || '播放失败';
+    $('errMsg').textContent = msg || '';
+    $('err').style.display = 'grid';
+    notifyParent('error', { message: msg || title });
+  }
+  function hideErr() { $('err').style.display = 'none'; }
+
+  /* ============ 配置（由 PHP 注入，兜底用默认值） ============ */
+  function readConfig() {
+    var c = window.MACP_CONFIG || {};
+    return {
+      autoplay: c.autoplay !== false,
+      loop: !!c.loop
+    };
+  }
+
+  /* ============ 多线程加载 ============
+   *
+   * hls.js 默认同时只发 2 个分片请求，源站慢时起播要等。
+   * 这里替换它的分片 loader：所有请求统一进一个队列，
+   * 当前要播的优先，顺带并行预取后面几个放内存，
+   * 后续 hls.js 要同一个分片时直接命中，不再回源。
+   *
+   * 关键：预取会跳过「正在下载」的地址，绝不和播放器抢同一个请求。
+   */
+  var PARALLEL = 4;        // 并行下载数
+  var AHEAD = 6;           // 预取几个分片
+  var segList = null;      // 分片地址列表
+  var segBuf = {};         // 已下载：url -> ArrayBuffer
+  var segBusy = {};        // 正在下载的 url
+  var segActive = 0;       // 当前并行数
+  var segWait = [];        // 等待队列
+
+  /** 缓存上限：超出就丢掉最早的，避免占内存 */
+  function trimBuf() {
+    var keys = Object.keys(segBuf);
+    while (keys.length > AHEAD + 2) {
+      delete segBuf[keys.shift()];
+    }
+  }
+
+  /** 预取后续分片 */
+  function paraPrefetch(curUrl) {
+    if (!segList) return;
+    var i = -1;
+    for (var n = 0; n < segList.length; n++) {
+      if (segList[n] === curUrl) { i = n; break; }
+    }
+    if (i < 0) return;
+    for (var k = 1; k <= AHEAD; k++) {
+      var u = segList[i + k];
+      if (!u) break;
+      if (segBuf[u] || segBusy[u]) continue;   // 已有或在下，跳过
+      paraFetch(u);
+    }
+  }
+
+  /** 单个分片下载（受并行数限制） */
+  function paraFetch(url) {
+    if (segBuf[url] || segBusy[url]) return;
+    if (segActive >= PARALLEL) { if (segWait.indexOf(url) < 0) segWait.push(url); return; }
+
+    segBusy[url] = 1;
+    segActive++;
+
+    fetch(url, { credentials: 'omit' })
+      .then(function (r) { return r.ok ? r.arrayBuffer() : null; })
+      .then(function (buf) { if (buf) { segBuf[url] = buf; trimBuf(); } })
+      .catch(function () {})
+      .then(function () {
+        delete segBusy[url];
+        segActive--;
+        var next = segWait.shift();
+        if (next) paraFetch(next);
+      });
+  }
+
+  /**
+   * 替换 hls.js 的分片 loader
+   *
+   * 注意：必须返回「真实的 loader 实例」并只改写它的 load 方法。
+   * 如果用自定义类包装，hls.js 内部读 loader.stats 会报错。
+   */
+  function makeLoader(config) {
+    var Def = Hls.DefaultConfig.loader;
+    var inner = new Def(config);
+    var origLoad = inner.load;
+
+    inner.load = function (context, config, callbacks) {
+      var url = context.url;
+      var stats = this.stats;
+
+      // 命中预取缓存：直接返回，不再回源
+      if (segBuf[url]) {
+        var buf = segBuf[url];
+        delete segBuf[url];
+        setTimeout(function () {
+          try {
+            if (callbacks.onProgress) callbacks.onProgress({}, context, buf, null);
+            callbacks.onSuccess({ url: url, data: buf }, stats, context, null);
+          } catch (e) {}
+        }, 0);
+        paraPrefetch(url);
+        return;
+      }
+
+      // 未命中：标记下载中，预取会避开它
+      segBusy[url] = 1;
+      var clear = function () { delete segBusy[url]; };
+
+      origLoad.call(this, context, config, {
+        onSuccess: function (r, st, c, n) { clear(); callbacks.onSuccess(r, st, c, n); },
+        onError:   function (e, c, n, st) { clear(); callbacks.onError(e, c, n, st); },
+        onTimeout: function (st, c, n) { clear(); callbacks.onTimeout(st, c, n); },
+        onProgress: callbacks.onProgress,
+        onAbort:   function (st, c, n) { clear(); if (callbacks.onAbort) callbacks.onAbort(st, c, n); }
+      });
+
+      // 本次请求已发出，接着预取后面的
+      paraPrefetch(url);
+    };
+
+    return inner;
+  }
+
+  function buildHlsConfig() {
+    return {
+      // 缓冲：多拉一些，减少卡顿
+      maxBufferLength: 30,
+      maxMaxBufferLength: 120,
+      maxBufferSize: 60 * 1000 * 1000,
+      backBufferLength: 30,
+
+      // 起播
+      startLevel: -1,
+      startFragPrefetch: true,
+      capLevelToPlayerSize: true,
+      lowLatencyMode: false,
+
+      // 音频兼容：这类片源每个分片边界有 0.02~0.25 秒的时间戳空隙，
+      // hls.js 默认只容忍 1 帧（约 0.023 秒），超出就会丢帧或插静音，
+      // 表现为声音断续、发闷。调大后可容忍，不再丢帧。
+      maxAudioFramesDrift: 20,
+
+      // 容错
+      maxBufferHole: 0.5,
+      maxFragLookUpTolerance: 0.25,
+      highBufferWatchdogPeriod: 2,
+      nudgeMaxRetry: 5,
+      nudgeOffset: 0.1,
+
+      // 多线程加载
+      fLoader: makeLoader,
+
+      // 重试
+      manifestLoadingMaxRetry: 3,
+      levelLoadingMaxRetry: 3,
+      fragLoadingMaxRetry: 6,
+      fragLoadingRetryDelay: 500,
+      fragLoadingTimeOut: 20000
+    };
+  }
+
+  /* ============ 时间格式 ============ */
+  function fmt(s) {
+    if (!isFinite(s) || s < 0) s = 0;
+    s = Math.floor(s);
+    var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = s % 60;
+    var mm = (m < 10 ? '0' : '') + m;
+    var ss = (sec < 10 ? '0' : '') + sec;
+    return h > 0 ? h + ':' + mm + ':' + ss : mm + ':' + ss;
+  }
+
+  /* ============ 起播 ============ */
+  function startPlay() {
+    if (!cfg.autoplay) { hideCenter(); return; }
+    var pr = video.play();
+    if (pr && pr.catch) {
+      pr.catch(function () {
+        // 浏览器阻止了有声自动播放：回退为静音自动播放，用户点一下即可有声
+        video.muted = true;
+        $('vol').value = 0;
+        video.play().catch(function () {
+          // 连静音自动播放都被拒绝，等待用户操作
+          showCenter('<div class="msg"><b>点击播放</b>浏览器已阻止自动播放</div>');
+        });
+      });
+    }
+    hideCenter();
+    notifyParent('play');
+  }
+
+  /* ============ 播放主流程 ============ */
+  function destroy() {
+    if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+    video.removeAttribute('src');
+    try { video.load(); } catch (e) {}
+  }
+
+  function load(url) {
+    if (!url) {
+      hideCenter();
+      showErr('未获取到播放地址', '请确认该影片的播放源已正确配置 m3u8 地址。');
+      return;
+    }
+    destroy();
+    hideErr();
+    showCenter('<div class="spin"></div>');
+
+    var t = getTitle();
+    if (t) { $('title').textContent = t; $('topbar').classList.add('show'); }
+
+    // 进度记忆的键（按地址区分）
+    progKey = 'prog_' + btoa(unescape(encodeURIComponent(url))).slice(0, 40).replace(/[^a-zA-Z0-9]/g, '');
+
+    // 类型判断：优先用后端解析出的 type（代理地址不含 .m3u8 后缀，正则判断会失效）
+    var declType = (window.MACP_PARAMS && window.MACP_PARAMS.type)
+      ? String(window.MACP_PARAMS.type).toLowerCase() : '';
+    var isM3u8 = declType ? (declType === 'm3u8') : /\.m3u8(\?|$)/i.test(url);
+
+    if (!isM3u8) {
+      video.src = url;
+      video.play().catch(function () {});
+      hideCenter();
+      return;
+    }
+
+    // Safari / iOS 原生 HLS
+    if (video.canPlayType('application/vnd.apple.mpegurl') && !window.Hls) {
+      video.src = url;
+      video.play().catch(function () {});
+      hideCenter();
+      return;
+    }
+
+    if (!window.Hls || !Hls.isSupported()) {
+      // 回退：直接交给 video
+      if (video.canPlayType('application/vnd.apple.mpegurl')) {
+        video.src = url;
+        video.play().catch(function () {});
+        hideCenter();
+      } else {
+        hideCenter();
+        showErr('浏览器不支持 HLS', '请使用 Chrome / Edge / Firefox 或 Safari 最新版本。');
+      }
+      return;
+    }
+
+    hls = new Hls(buildHlsConfig());
+    hls.attachMedia(video);
+    hls.loadSource(url);
+
+    // 拿到分片列表，供并发预取使用
+    hls.on(Hls.Events.LEVEL_LOADED, function (_, d) {
+      if (d && d.details && d.details.fragments && d.details.fragments.length) {
+        segList = d.details.fragments.map(function (f) { return f.url; });
+      }
+    });
+
+    hls.on(Hls.Events.MANIFEST_PARSED, function (_, d) {
+      var lv = d.levels && d.levels[0];
+      if (lv && lv.width && lv.height) {
+        // 取短边作为清晰度标识：竖屏 1080x1920 应显示 1080P 而不是 1920P
+        var shortSide = Math.min(lv.width, lv.height);
+        $('tag').textContent = shortSide + 'P';
+        $('tag').style.display = 'inline-block';
+      }
+      startPlay();
+      notifyParent('loaded');
+
+    });
+
+    hls.on(Hls.Events.ERROR, function (_, data) {
+      if (!data.fatal) return;
+      if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+        if (retryCount < 3) {
+          retryCount++;
+          setTimeout(function () { if (hls) hls.startLoad(); }, 800 * retryCount);
+        } else {
+          hideCenter();
+          showErr('网络错误', '视频加载失败，可能是资源站限流或地址已失效。');
+        }
+      } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        try { hls.recoverMediaError(); } catch (e) {}
+      } else {
+        hideCenter();
+        showErr('播放失败', '错误类型：' + (data.details || 'unknown'));
+      }
+    });
+  }
+
+  /* ============ UI 控制 ============ */
+  var ctrlTimer = null;
+  function showCtrl() {
+    $('ctrl').classList.add('show');
+    $('topbar').classList.add('show');
+    if (ctrlTimer) clearTimeout(ctrlTimer);
+    ctrlTimer = setTimeout(function () {
+      if (!video.paused) {
+        $('ctrl').classList.remove('show');
+        $('topbar').classList.remove('show');
+      }
+    }, 2600);
+  }
+
+  $('playerCnt').addEventListener('mousemove', showCtrl);
+  $('playerCnt').addEventListener('touchstart', function () {
+    showCtrl();
+    setTimeout(function () { if (!video.paused) { $('ctrl').classList.remove('show'); } }, 3000);
+  }, { passive: true });
+
+  function syncPlayIcon() {
+    var p = $('iconPlay');
+    p.setAttribute('d', video.paused ? 'M8 5v14l11-7z' : 'M6 19h4V5H6v14zm8-14v14h4V5h-4z');
+  }
+
+  $('btnPlay').onclick = function () {
+    if (video.paused) { video.play().catch(function () {}); notifyParent('play'); }
+    else { video.pause(); notifyParent('pause'); }
+  };
+
+  // 前进 / 后退 10 秒
+  function seekBy(sec) {
+    var d = video.duration;
+    var t = video.currentTime + sec;
+    if (!isFinite(d) || d <= 0) d = Infinity;
+    t = Math.max(0, Math.min(d, t));
+    try { video.currentTime = t; } catch (e) {}
+    showCtrl();
+  }
+  $('btnBack10').onclick = function () { seekBy(-10); };
+  $('btnFwd10').onclick = function () { seekBy(10); };
+
+  $('btnMute').onclick = function () {
+    video.muted = !video.muted;
+    $('iconVol').setAttribute('d', video.muted
+      ? 'M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zM3 4.27l2.73 2.73L3 9v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73 4.27 3 3 4.27zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z'
+      : 'M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z');
+    $('vol').value = video.muted ? 0 : video.volume;
+  };
+
+  $('vol').oninput = function (e) {
+    video.volume = parseFloat(e.target.value);
+    video.muted = video.volume === 0;
+  };
+
+  // 倍速
+  var speeds = [1, 1.25, 1.5, 2, 0.75];
+  var spIdx = 0;
+  $('rate').onclick = function () {
+    spIdx = (spIdx + 1) % speeds.length;
+    var r = speeds[spIdx];
+    video.playbackRate = r;
+    $('rate').textContent = r.toFixed(2).replace(/0$/, '') + 'x';
+  };
+
+  // 全屏
+  $('btnFull').onclick = function () {
+    var el = $('playerCnt');
+    if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+      if (el.requestFullscreen) el.requestFullscreen();
+      else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+      else if (video.webkitEnterFullscreen) video.webkitEnterFullscreen();
+    } else {
+      if (document.exitFullscreen) document.exitFullscreen();
+      else if (document.webkitExitFullscreen) document.webkitExitFullscreen();
+    }
+  };
+
+  // 进度条
+  var prog = $('progress'), dragging = false;
+  function seekFromEvent(e) {
+    var rect = prog.getBoundingClientRect();
+    var x = (e.touches ? e.touches[0].clientX : e.clientX) - rect.left;
+    var pct = Math.max(0, Math.min(1, x / rect.width));
+    var d = video.duration || 0;
+    if (d && isFinite(d)) {
+      video.currentTime = pct * d;
+      $('pplay').style.width = (pct * 100) + '%';
+      $('pdot').style.left = (pct * 100) + '%';
+      $('time').textContent = fmt(pct * d) + ' / ' + fmt(d);
+    }
+  }
+  prog.addEventListener('mousedown', function (e) { dragging = true; prog.classList.add('drag'); seekFromEvent(e); });
+  window.addEventListener('mousemove', function (e) { if (dragging) seekFromEvent(e); });
+  window.addEventListener('mouseup', function () { dragging = false; prog.classList.remove('drag'); });
+  prog.addEventListener('touchstart', function (e) { dragging = true; seekFromEvent(e); }, { passive: true });
+  prog.addEventListener('touchmove', function (e) { if (dragging) seekFromEvent(e); }, { passive: true });
+  prog.addEventListener('touchend', function () { dragging = false; });
+
+  // 视频事件
+  video.addEventListener('play', function () { syncPlayIcon(); showCtrl(); });
+  video.addEventListener('pause', function () { syncPlayIcon(); showCtrl(); });
+  video.addEventListener('waiting', function () { showCenter('<div class="spin"></div>'); });
+  video.addEventListener('playing', function () { hideCenter(); hideErr(); });
+  var progRestored = false;
+  video.addEventListener('canplay', function () {
+    hideCenter();
+    if (!progRestored && progKey) { progRestored = true; restoreProgress(); }
+  });
+  video.addEventListener('error', function () {
+    if (!video.src) return;
+    hideCenter();
+    showErr('播放出错', '视频源无法加载，请检查地址是否有效或稍后重试。');
+  });
+  video.addEventListener('ended', function () {
+    // 自动连播
+    var n = getNextUrl();
+    if (n && n !== '#') { try { top.location.href = n; } catch (e) {} return; }
+    // 无下一集：按配置循环
+    if (cfg && cfg.loop) { video.currentTime = 0; video.play().catch(function(){}); }
+  });
+  video.addEventListener('timeupdate', function () {
+    if (dragging) return;
+    var d = video.duration || 0, c = video.currentTime || 0;
+    if (d && isFinite(d)) {
+      var pct = (c / d) * 100;
+      $('pplay').style.width = pct + '%';
+      $('pdot').style.left = pct + '%';
+      $('time').textContent = fmt(c) + ' / ' + fmt(d);
+    }
+    // 缓冲显示
+    var b = video.buffered;
+    if (b.length && d) {
+      var end = b.end(b.length - 1);
+      $('pbuf').style.width = ((end / d) * 100) + '%';
+    }
+  });
+
+  // 双击全屏 / 单击播放暂停
+  var clickTimer = null;
+  video.addEventListener('click', function () {
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; return; }
+    clickTimer = setTimeout(function () {
+      clickTimer = null;
+      if (video.paused) video.play().catch(function () {}); else video.pause();
+    }, 220);
+  });
+  video.addEventListener('dblclick', function (e) {
+    e.preventDefault();
+    if (clickTimer) { clearTimeout(clickTimer); clickTimer = null; }
+    $('btnFull').click();
+  });
+
+  // 画中画
+  if (document.pictureInPictureEnabled) {
+    var pipBtn = document.createElement('button');
+    pipBtn.className = 'btn';
+    pipBtn.title = '画中画';
+    pipBtn.innerHTML = '<svg viewBox="0 0 24 24"><path d="M19 11h-8v6h8v-6zm4 8V4.98C23 3.88 22.1 3 21 3H3c-1.1 0-2 .88-2 1.98V19c0 1.1.9 2 2 2h18c1.1 0 2-.9 2-2zm-2 .02H3V4.97h18v14.05z"/></svg>';
+    pipBtn.onclick = function () {
+      if (document.pictureInPictureElement) document.exitPictureInPicture().catch(function(){});
+      else video.requestPictureInPicture().catch(function(){});
+    };
+    $('btnFull').parentNode.insertBefore(pipBtn, $('btnFull'));
+  }
+
+  document.addEventListener('keydown', function (e) {
+    if (e.target.tagName === 'INPUT') return;
+    if (e.code === 'Space') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
+    else if (e.code === 'ArrowLeft') video.currentTime -= 10;
+    else if (e.code === 'ArrowRight') video.currentTime += 10;
+    else if (e.code === 'ArrowUp')   { e.preventDefault(); video.volume = Math.min(1, video.volume + 0.1); $('vol').value = video.volume; }
+    else if (e.code === 'ArrowDown') { e.preventDefault(); video.volume = Math.max(0, video.volume - 0.1); $('vol').value = video.volume; }
+    else if (e.code === 'KeyF') $('btnFull').click();
+    else if (e.code === 'KeyM') $('btnMute').click();
+  });
+
+  /* ============ 记忆：音量 / 倍速 / 进度 ============ */
+  var LS = {
+    get: function (k, d) {
+      try { var v = localStorage.getItem('macp_' + k); return v === null ? d : JSON.parse(v); }
+      catch (e) { return d; }
+    },
+    set: function (k, v) {
+      try { localStorage.setItem('macp_' + k, JSON.stringify(v)); } catch (e) {}
+    }
+  };
+
+  // 音量
+  var savedVol = LS.get('vol', 1);
+  if (typeof savedVol === 'number' && savedVol >= 0 && savedVol <= 1) {
+    video.volume = savedVol;
+    $('vol').value = savedVol;
+  }
+  video.addEventListener('volumechange', function () {
+    if (!video.muted) LS.set('vol', video.volume);
+  });
+
+  // 倍速
+  var savedRate = LS.get('rate', 1);
+  if (savedRate && [0.5,0.75,1,1.25,1.5,2].indexOf(savedRate) !== -1) {
+    video.playbackRate = savedRate;
+    spIdx = speeds.indexOf(savedRate);
+    if (spIdx < 0) spIdx = 0;
+    $('rate').textContent = savedRate.toFixed(2).replace(/\.?0+$/, '') + 'x';
+  }
+  video.addEventListener('ratechange', function () {
+    if (video.playbackRate <= 2 && video.playbackRate >= 0.5) LS.set('rate', video.playbackRate);
+  });
+
+  // 进度记忆（按地址区分）
+  var progKey = '';
+  function saveProgress() {
+    if (!progKey || !isFinite(video.duration) || video.duration < 60) return;
+    if (video.currentTime > video.duration - 15) { LS.set(progKey, 0); return; }
+    LS.set(progKey, Math.floor(video.currentTime));
+  }
+  function restoreProgress() {
+    var t = LS.get(progKey, 0);
+    if (typeof t === 'number' && t > 5 && isFinite(video.duration) && t < video.duration - 15) {
+      video.currentTime = t;
+    }
+  }
+  setInterval(saveProgress, 5000);
+  window.addEventListener('beforeunload', saveProgress);
+
+  /* ============ 对外接口 ============ */
+  window.MACP = {
+    retry: function () {
+      retryCount = 0;
+      hideErr();
+      load(getPlayUrl());
+    },
+    load: load,
+    getPlayer: function () { return video; }
+  };
+
+  /* ============ 启动 ============ */
+  function boot() {
+    cfg = readConfig();
+    syncPlayIcon();
+    // 等待父页 MacPlayer 就绪（部分模板异步注入）
+    var tries = 0;
+    (function wait() {
+      var u = getPlayUrl();
+      if (u) { load(u); return; }
+      if (++tries > 20) {
+        hideCenter();
+        showErr('未获取到播放地址', '页面未传入有效的 m3u8 地址。请检查苹果CMS 的播放器配置。');
+        return;
+      }
+      setTimeout(wait, 150);
+    })();
+  }
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+
+  // 监听父页消息（部分模板用 postMessage 传递地址）
+  window.addEventListener('message', function (e) {
+    var d = e.data;
+    if (d && typeof d === 'object' && d.url && d.type === 'mac_player_load') {
+      load(String(d.url));
+    }
+  });
+})();
+</script>
+</body>
+</html>
