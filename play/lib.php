@@ -16,7 +16,8 @@ function mp_default_config() {
     return array(
         'site_name'   => 'M3Lite',
         'autoplay'    => true,
-        'hls_cdn'     => 'https://cdn.jsdelivr.net/npm/hls.js@1.5.17/dist/hls.min.js',
+        // 默认用同目录本地副本：CDN 在部分网络下不可达，会导致整页无法播放
+        'hls_cdn'     => 'hls.min.js',
         'loop'        => false,
         'proxy_secret' => '',
         'parsers'     => array(),
@@ -182,10 +183,20 @@ function mp_substr($s, $len) {
 }
 
 function mp_get($keys, $default = '') {
+    // 先按原样匹配
     foreach ((array)$keys as $k) {
         if (isset($_GET[$k]) && $_GET[$k] !== '') return $_GET[$k];
         if (isset($_POST[$k]) && $_POST[$k] !== '') return $_POST[$k];
     }
+
+    // 再按大小写不敏感匹配（兼容 URL、Url 这种写法）
+    $want = array_map('strtolower', (array)$keys);
+    foreach (array($_GET, $_POST) as $src) {
+        foreach ($src as $k => $v) {
+            if ($v !== '' && in_array(strtolower($k), $want, true)) return $v;
+        }
+    }
+
     return $default;
 }
 

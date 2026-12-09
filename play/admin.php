@@ -481,7 +481,7 @@ code{color:#9dbcff;font-family:ui-monospace,Menlo,Consolas,monospace;font-size:1
         <div class="field">
           <label>hls.js 地址</label>
           <input type="text" name="hls_cdn" value="<?php echo mp_esc($config['hls_cdn']); ?>">
-          <div class="tip">国内服务器建议换成本地文件，否则可能播放器空白。例如把 hls.min.js 放到同目录后填 <code>hls.min.js</code></div>
+          <div class="tip">默认 <code>hls.min.js</code> = 同目录本地副本（随包提供，推荐）。<b>不要填 <code>/hls.min.js</code></b>（那是站点根，文件不在这里会 404，播放器会直接空白）。填完整 CDN 地址也可以，但部分网络下 CDN 不可达。</div>
         </div>
       </div>
     </div>
