@@ -20,6 +20,7 @@ maccms-play/
 └── play/                 ← 上传这一个目录到站点即可
     ├── index.php         播放页入口
     ├── player.html       播放器界面（hls.js）
+    ├── hls.min.js        hls.js 1.5.17 本地副本（**必须随包上传**）
     ├── resolver.php      解析引擎：调用接口取出真实播放地址
     ├── proxy.php         同源代理：转发片源
     ├── proxy_lib.php     代理工具函数（编解码 / 签名 / 相对路径解析）
@@ -46,6 +47,9 @@ maccms-play/
 | 扩展 | cURL 推荐；无 cURL 时回退 `file_get_contents`（需开 `allow_url_fopen`） |
 | 可选 | `mbstring`（缺失自动降级）、`json`（PHP 8 内置） |
 | 目录权限 | `play/` 需要可写，用于生成 `config.php` 与 `access.log` |
+| 前端 | 无需外网 CDN —— `hls.min.js` 随包提供，内网 / 墙内环境可直接用 |
+
+> ⚠️ **`play/hls.min.js` 必须一起上传。** 早期版本从 `cdn.jsdelivr.net` 加载 hls.js，该域名在部分网络下不可达时 `Hls` 未定义，播放器会退回浏览器原生 `<video>`，Chrome 桌面版不支持 m3u8 → **画面全黑、报 `DEMUXER_ERROR_COULD_NOT_PARSE`**。现在默认走本地副本，后台「hls.js 地址」保持 `hls.min.js` 即可，**不要填 `/hls.min.js`**（那是站点根，会 404）。
 
 ---
 
@@ -168,7 +172,7 @@ url → data.url → data.play_url → data → play_url → src → m3u8 → li
 | 页面 | 内容 |
 |---|---|
 | 概览 | 总请求数 / 成功数 / 今日请求、系统状态、最近播放记录 |
-| 基础设置 | 站点名、hls.js CDN 地址、自动播放、循环播放 |
+| 基础设置 | 站点名、hls.js 地址、自动播放、循环播放 |
 | 解析接口 | 增删改、启用开关、在线测试 |
 | 修改密码 | 改后台密码（原密码校验，新密码 ≥ 6 位） |
 | 使用说明 | 内置文档 |
