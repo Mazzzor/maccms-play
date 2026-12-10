@@ -52,6 +52,22 @@
   }
   .err button:active{transform:scale(.97)}
 
+  /* 音量 OSD：拖动滑块 / 滚轮时浮出「音量 65」，放中上不挡画面主体 */
+  .volosd{
+    position:absolute;left:50%;top:26%;transform:translate(-50%,-50%) scale(.94);
+    z-index:9;pointer-events:none;display:flex;align-items:center;gap:9px;
+    padding:11px 16px;border-radius:10px;background:rgba(0,0,0,.72);
+    backdrop-filter:blur(8px);opacity:0;transition:opacity .16s,transform .16s;
+    box-shadow:0 6px 24px rgba(0,0,0,.45);
+  }
+  .volosd.show{opacity:1;transform:translate(-50%,-50%) scale(1)}
+  .volosd svg{width:22px;height:22px;fill:#fff;display:block;flex:0 0 auto}
+  .volosd .vnum{font-size:16px;font-weight:700;color:#fff;
+    font-variant-numeric:tabular-nums;min-width:46px;text-align:left;letter-spacing:.5px}
+  .volosd .vbar{width:78px;height:4px;border-radius:2px;background:rgba(255,255,255,.26);overflow:hidden}
+  .volosd .vbar i{display:block;height:100%;width:0;background:#4f8cff;border-radius:2px;
+    transition:width .06s linear}
+
   /* 控制条 */
   .ctrl{
     position:absolute;left:0;right:0;bottom:0;z-index:8;
@@ -157,6 +173,12 @@
 
   <div class="center" id="center"><div class="spin"></div></div>
 
+  <div class="volosd" id="volosd">
+    <svg viewBox="0 0 24 24"><path id="osdIconVol" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
+    <span class="vnum" id="volNum">100</span>
+    <span class="vbar"><i id="volBar"></i></span>
+  </div>
+
   <div class="err" id="err">
     <div>
       <h4 id="errTitle">播放失败</h4>
@@ -190,7 +212,7 @@
         <button class="btn" id="btnMute" title="静音">
           <svg viewBox="0 0 24 24"><path id="iconVol" d="M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z"/></svg>
         </button>
-        <div class="vol"><input type="range" id="vol" min="0" max="1" step="0.05" value="1"></div>
+        <div class="vol"><input type="range" id="vol" min="0" max="100" step="1" value="100"></div>
       </div>
       <button class="btn" id="btnWebFull" title="网页全屏">
         <svg viewBox="0 0 24 24"><path d="M4 4h6v2H6v4H4V4zm10 0h6v6h-2V6h-4V4zM4 14h2v4h4v2H4v-6zm14 0h2v6h-6v-2h4v-4z"/></svg>
@@ -466,8 +488,9 @@
     if (pr && pr.catch) {
       pr.catch(function () {
         // 浏览器阻止了有声自动播放：回退为静音自动播放，用户点一下即可有声
+        // 注意保留 volLvl，取消静音时能回到原来的音量
         video.muted = true;
-        $('vol').value = 0;
+        renderVol();
         video.play().catch(function () {
           // 连静音自动播放都被拒绝，等待用户操作
           showCenter('<div class="msg"><b>点击播放</b>浏览器已阻止自动播放</div>');
@@ -627,18 +650,102 @@
   $('btnBack10').onclick = function () { seekBy(-10); };
   $('btnFwd10').onclick = function () { seekBy(10); };
 
+  /* ============ 音量：内部统一用 0~100 整数刻度 ============ */
+  // 浏览器的 video.volume 只有 0~1 且精度飘（0.65 存进去可能变 0.6499999），
+  // 所以对外一律用整数 1~100 表示，落 localStorage 也是整数，避免累积误差。
+  var ICON_VOL_ON  = 'M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z';
+  var ICON_VOL_OFF = 'M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zM3 4.27l2.73 2.73L3 9v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73 4.27 3 3 4.27zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z';
+
+  var volLvl = 100;          // 当前音量刻度 0~100
+  var lastVolLvl = 100;      // 静音前的刻度，取消静音时回到这里
+  var osdTimer = null;
+
+  function volIconPath(lvl, muted) {
+    if (muted || lvl === 0) return ICON_VOL_OFF;
+    return ICON_VOL_ON;
+  }
+
+  /** 同步所有音量 UI（滑块 / 静音图标 / OSD） */
+  function renderVol() {
+    var muted = video.muted || volLvl === 0;
+    $('vol').value = volLvl;
+    $('iconVol').setAttribute('d', volIconPath(volLvl, muted));
+    $('osdIconVol').setAttribute('d', volIconPath(volLvl, muted));
+    $('volNum').textContent = volLvl;
+    $('volBar').style.width = volLvl + '%';
+    $('btnMute').title = muted ? '取消静音' : '静音';
+  }
+
+  /** 显示音量 OSD（自动淡出） */
+  function showVolOsd() {
+    renderVol();
+    $('volosd').classList.add('show');
+    if (osdTimer) clearTimeout(osdTimer);
+    osdTimer = setTimeout(function () {
+      $('volosd').classList.remove('show');
+    }, 1100);
+  }
+
+  /** 设定音量刻度 0~100；muted=true 时只改图标不动数值 */
+  function setVol(lvl, opts) {
+    lvl = Math.round(lvl);
+    if (!isFinite(lvl)) return;
+    lvl = Math.max(0, Math.min(100, lvl));
+    volLvl = lvl;
+    // 刻度 0 等价于静音；刻度 > 0 时自动解除静音
+    video.muted = lvl === 0;
+    video.volume = lvl / 100;
+    renderVol();
+    if (!opts || !opts.silent) showVolOsd();
+  }
+
   $('btnMute').onclick = function () {
-    video.muted = !video.muted;
-    $('iconVol').setAttribute('d', video.muted
-      ? 'M16.5 12A4.5 4.5 0 0 0 14 7.97v2.21l2.45 2.45c.03-.2.05-.41.05-.63zM3 4.27l2.73 2.73L3 9v6h4l5 5v-6.73l4.25 4.25c-.67.52-1.42.93-2.25 1.18v2.06a8.99 8.99 0 0 0 3.69-1.81L19.73 21 21 19.73 4.27 3 3 4.27zM14 3.23v2.06c2.89.86 5 3.54 5 6.71s-2.11 5.85-5 6.71v2.06c4.01-.91 7-4.49 7-8.77s-2.99-7.86-7-8.77z'
-      : 'M3 9v6h4l5 5V4L7 9H3zm13.5 3a4.5 4.5 0 0 0-2.5-4v8a4.5 4.5 0 0 0 2.5-4z');
-    $('vol').value = video.muted ? 0 : video.volume;
+    if (video.muted || volLvl === 0) {
+      // 取消静音：回到静音前的刻度
+      setVol(lastVolLvl > 0 ? lastVolLvl : 50);
+    } else {
+      // 只有用户主动点静音才记录「恢复刻度」，音量调整不污染它
+      lastVolLvl = volLvl;
+      video.muted = true;
+      renderVol();
+      showVolOsd();
+    }
   };
 
   $('vol').oninput = function (e) {
-    video.volume = parseFloat(e.target.value);
-    video.muted = video.volume === 0;
+    setVol(parseFloat(e.target.value));
   };
+
+  // 滑块拖动结束也刷新一次，防止最后一格没触发 input
+  $('vol').onchange = function (e) {
+    setVol(parseFloat(e.target.value));
+  };
+
+  /* 全屏状态下滚轮调音量（系统全屏 + 网页全屏都生效） */
+  var WHEEL_STEP = 2;        // 每格 2，50 格走完 1~100
+  var wheelAcc = 0;          // 累积微小滚动量，触控板才好用
+  function inFullscreen() {
+    return !!document.fullscreenElement || !!document.webkitFullscreenElement || webFs;
+  }
+  function onWheel(e) {
+    if (!inFullscreen()) return;         // 非全屏不抢页面滚动
+    // 滑块自己滚时交给它
+    if (e.target === $('vol')) return;
+    e.preventDefault();
+
+    // 统一成「向上=加，向下=减」；deltaMode 0=像素 1=行 2=页
+    var d = e.deltaY;
+    if (e.deltaMode === 1) d *= 16;
+    else if (e.deltaMode === 2) d *= 100;
+    wheelAcc += -d;                      // 向上滚是负 deltaY
+
+    var steps = Math.trunc(wheelAcc / 100);
+    if (steps === 0) return;
+    wheelAcc -= steps * 100;
+    setVol(volLvl + steps * WHEEL_STEP);
+  }
+  // passive:false 才能 preventDefault
+  document.addEventListener('wheel', onWheel, { passive: false });
 
   // 倍速
   var speeds = [1, 1.25, 1.5, 2, 0.75];
@@ -920,8 +1027,8 @@
     if (e.code === 'Space') { e.preventDefault(); video.paused ? video.play() : video.pause(); }
     else if (e.code === 'ArrowLeft') video.currentTime -= 10;
     else if (e.code === 'ArrowRight') video.currentTime += 10;
-    else if (e.code === 'ArrowUp')   { e.preventDefault(); video.volume = Math.min(1, video.volume + 0.1); $('vol').value = video.volume; }
-    else if (e.code === 'ArrowDown') { e.preventDefault(); video.volume = Math.max(0, video.volume - 0.1); $('vol').value = video.volume; }
+    else if (e.code === 'ArrowUp')   { e.preventDefault(); setVol(volLvl + 2); }
+    else if (e.code === 'ArrowDown') { e.preventDefault(); setVol(volLvl - 2); }
     else if (e.code === 'KeyF') $('btnFull').click();
     else if (e.code === 'KeyM') $('btnMute').click();
   });
@@ -937,14 +1044,20 @@
     }
   };
 
-  // 音量
-  var savedVol = LS.get('vol', 1);
-  if (typeof savedVol === 'number' && savedVol >= 0 && savedVol <= 1) {
-    video.volume = savedVol;
-    $('vol').value = savedVol;
+  // 音量：存整数刻度 0~100（旧版本存的是 0~1 小数，要兼容读回来）
+  var savedVol = LS.get('vol', 100);
+  if (typeof savedVol === 'number' && isFinite(savedVol)) {
+    // 兼容旧数据：<=1 的小数视为 0~1 制，换算成百分比
+    if (savedVol > 0 && savedVol <= 1) savedVol = Math.round(savedVol * 100);
+    volLvl = Math.max(0, Math.min(100, Math.round(savedVol)));
+    lastVolLvl = volLvl > 0 ? volLvl : 100;
+    video.volume = volLvl / 100;
+    video.muted = volLvl === 0;
+    renderVol();
   }
   video.addEventListener('volumechange', function () {
-    if (!video.muted) LS.set('vol', video.volume);
+    // 只持久化刻度（静音状态不覆盖，静音是临时态）
+    if (!video.muted) LS.set('vol', volLvl);
   });
 
   // 倍速
