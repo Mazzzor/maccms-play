@@ -633,10 +633,77 @@
   };
 
   // 网页全屏：铺满浏览器视口（不进入系统全屏，ESC 或再点一次还原）
+  //
+  // 被 iframe 嵌入时，本页的 position:fixed 只相对 iframe 视口生效，
+  // 只能撑满 iframe 自身，撑不出外层页面。所以：
+  //   1. 同源时（苹果CMS 站内嵌入）—— 直接改外层 iframe 的容器，让它铺满视口
+  //   2. 跨域时 —— 退回只撑满 iframe 自身，并 postMessage 请外层配合
+  var hostCtx = null;   // { doc, iframe, box, savedIframe, savedBox, savedOverflow }
+
+  /** 找到外层页面里承载本 iframe 的容器（可能隔着 td/table，要往上找有尺寸的那层） */
+  function findHost() {
+    try {
+      if (window.parent === window) return null;
+      var pd = window.parent.document;
+      var ifr = null;
+      var list = pd.querySelectorAll('iframe');
+      for (var i = 0; i < list.length; i++) {
+        if (list[i].contentWindow === window) { ifr = list[i]; break; }
+      }
+      if (!ifr) return null;
+
+      // 从 iframe 往上找第一个「有实际高度」的祖先，通常是 DIV.MacPlayer
+      var box = ifr.parentElement;
+      var guard = 0;
+      while (box && guard++ < 8) {
+        if (box.getBoundingClientRect().height > 0) break;
+        box = box.parentElement;
+      }
+      if (!box || box === pd.body) box = ifr.parentElement;
+      return { doc: pd, iframe: ifr, box: box };
+    } catch (e) {
+      return null;   // 跨域，拿不到
+    }
+  }
+
   function setWebFull(on) {
     webFs = !!on;
     $('playerCnt').classList.toggle('webfs', webFs);
     document.documentElement.classList.toggle('mz-webfs', webFs);
+
+    if (webFs) {
+      hostCtx = findHost();
+      if (hostCtx) {
+        // 同源：把外层容器改成铺满视口的固定层
+        var box = hostCtx.box, ifr = hostCtx.iframe, pd = hostCtx.doc;
+        hostCtx.savedBox = box.getAttribute('style');
+        hostCtx.savedIframe = ifr.getAttribute('style');
+        hostCtx.savedOverflow = pd.documentElement.style.overflow;
+
+        box.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
+          + 'z-index:2147483000;overflow:visible;background:#000;margin:0;padding:0;'
+          + 'max-width:none;max-height:none;border:0';
+        ifr.style.cssText = 'width:100%;height:100%;border:0;display:block;'
+          + 'max-width:none;max-height:none;position:static';
+        pd.documentElement.style.overflow = 'hidden';
+      } else {
+        // 跨域：只能撑满 iframe 自己，同时请外层帮忙放大
+        notifyParent('webfull', { on: true });
+      }
+    } else {
+      if (hostCtx) {
+        var b2 = hostCtx.box, i2 = hostCtx.iframe, d2 = hostCtx.doc;
+        if (hostCtx.savedBox === null) b2.removeAttribute('style');
+        else b2.setAttribute('style', hostCtx.savedBox);
+        if (hostCtx.savedIframe === null) i2.removeAttribute('style');
+        else i2.setAttribute('style', hostCtx.savedIframe);
+        d2.documentElement.style.overflow = hostCtx.savedOverflow || '';
+        hostCtx = null;
+      } else {
+        notifyParent('webfull', { on: false });
+      }
+    }
+
     var b = $('btnWebFull');
     b.title = webFs ? '退出网页全屏' : '网页全屏';
     b.innerHTML = webFs
@@ -651,7 +718,7 @@
     if (e.key === 'Escape' && webFs) { setWebFull(false); }
   });
 
-  // 离开页面 / 进入系统全屏时自动退出网页全屏，避免状态错乱
+  // 进入系统全屏时自动收起网页全屏，避免两个状态叠加
   document.addEventListener('fullscreenchange', function () {
     if (document.fullscreenElement && webFs) setWebFull(false);
   });
