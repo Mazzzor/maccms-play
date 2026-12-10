@@ -83,12 +83,18 @@
     background:rgba(255,255,255,.1);cursor:pointer;font-variant-numeric:tabular-nums}
   .volwrap{display:flex;align-items:center;gap:6px;flex:0 0 auto}
   .volwrap .btn{flex:0 0 auto;width:29px;height:29px}
-  .vol{width:0;overflow:hidden;transition:width .2s;flex:0 0 auto}
+  .vol{width:0;overflow:hidden;transition:width .2s;flex:0 0 auto;display:flex;align-items:center}
   .volwrap:hover .vol,.volwrap:focus-within .vol{width:64px}
-  .vol input{width:64px;height:3px;-webkit-appearance:none;appearance:none;
-    background:rgba(255,255,255,.3);border-radius:2px;outline:none}
+  /* 轨道用伪元素画，input 本身留够高度，滑块才和图标同一条水平中线 */
+  .vol input{width:64px;height:20px;margin:0;background:transparent;outline:none;
+    -webkit-appearance:none;appearance:none}
+  .vol input::-webkit-slider-runnable-track{height:3px;border-radius:2px;
+    background:rgba(255,255,255,.3)}
   .vol input::-webkit-slider-thumb{-webkit-appearance:none;width:10px;height:10px;
-    border-radius:50%;background:#fff;cursor:pointer}
+    border-radius:50%;background:#fff;cursor:pointer;margin-top:-3.5px}
+  .vol input::-moz-range-track{height:3px;border-radius:2px;background:rgba(255,255,255,.3)}
+  .vol input::-moz-range-thumb{width:10px;height:10px;border:0;border-radius:50%;
+    background:#fff;cursor:pointer}
 
   /* 移动端 */
   @media(max-width:760px){
