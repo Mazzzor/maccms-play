@@ -573,7 +573,7 @@
       if ($('err').style.display === 'grid') return;
       hideCenter();
       showErr('加载超时',
-        '片源长时间无响应。可能是网络不稳定、资源站限流，或地址已失效。', true);
+        '片源长时间无响应。常见原因：网络不稳定、片源服务器响应慢，或地址已失效。', true);
     }, 45000);
 
     var t = getTitle();
@@ -690,8 +690,9 @@
           setTimeout(function () { if (hls) { try { hls.startLoad(); } catch (e) {} } }, delay);
         } else {
           hideCenter();
-          showErr('网络错误',
-            '视频加载失败（' + detail + '）。可能是网络不稳定、资源站限流，或地址已失效。',
+          showErr('视频加载失败',
+            '长时间没能取到视频数据。常见原因：网络不稳定、片源服务器响应慢，或地址已失效。'
+            + '（' + detail + '）',
             true);
         }
       } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
@@ -725,7 +726,7 @@
       if (video.readyState < 3 && !video.currentTime) {
         hideCenter();
         showErr('加载超时',
-          '片源长时间无响应。可能是网络不稳定、资源站限流，或地址已失效。',
+          '片源长时间无响应。常见原因：网络不稳定、片源服务器响应慢，或地址已失效。',
           true);
       }
     }, 25000);
@@ -1210,7 +1211,7 @@
       centerIsStall = false;
       hideCenter();
       showErr('播放中断',
-        '视频长时间无法继续加载。可能是网络不稳定、资源站限流，或地址已失效。', true);
+        '视频长时间无法继续加载。常见原因：网络不稳定、片源服务器响应慢，或地址已失效。', true);
       return;
     }
     centerIsStall = true;
