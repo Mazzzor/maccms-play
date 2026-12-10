@@ -638,9 +638,29 @@
   // 只能撑满 iframe 自身，撑不出外层页面。所以：
   //   1. 同源时（苹果CMS 站内嵌入）—— 直接改外层 iframe 的容器，让它铺满视口
   //   2. 跨域时 —— 退回只撑满 iframe 自身，并 postMessage 请外层配合
-  var hostCtx = null;   // { doc, iframe, box, savedIframe, savedBox, savedOverflow }
+  //
+  // 两个必须踩过才知道的坑（苹果CMS ewave 模板）：
+  //   a) iframe 的直接父级是 TD#playleft（display:table-cell），position:fixed
+  //      对表格类 display 无效 —— 必须跳过整条 TR/TBODY/TABLE 链，落到 DIV.MacPlayer
+  //   b) 主题 CSS 里有 .MacPlayer{position:absolute !important}，只写内联 style
+  //      压不住，必须用 setProperty(..., 'important')
+  //   c) .MacPlayer 的祖先 .vod-left / .vod-player 都带 position:relative;z-index:1，
+  //      各自形成层叠上下文，把播放器锁在里面 —— 外层 header(z-index:99999) 会盖住它。
+  //      所以要把这条祖先链的 z-index 一起顶上去。
+  var hostCtx = null;   // { doc, iframe, mods:[{el, style}], htmlOverflow }
 
-  /** 找到外层页面里承载本 iframe 的容器（可能隔着 td/table，要往上找有尺寸的那层） */
+  var Z_TOP = 2147483000;
+
+  /** 表格类 display 不能作为 fixed 元素的定位参照 */
+  function isTableish(el) {
+    var d = el.nodeType === 1 ? el.ownerDocument.defaultView.getComputedStyle(el).display : '';
+    return d === 'table' || d === 'inline-table' || d === 'table-cell'
+      || d === 'table-row' || d === 'table-row-group'
+      || d === 'table-header-group' || d === 'table-footer-group'
+      || d === 'table-column' || d === 'table-column-group' || d === 'table-caption';
+  }
+
+  /** 找到外层页面里承载本 iframe 的容器（跳过表格层，要落在能定位的块级元素上） */
   function findHost() {
     try {
       if (window.parent === window) return null;
@@ -652,17 +672,25 @@
       }
       if (!ifr) return null;
 
-      // 从 iframe 往上找第一个「有实际高度」的祖先，通常是 DIV.MacPlayer
-      var box = ifr.parentElement;
-      var guard = 0;
-      while (box && guard++ < 8) {
-        if (box.getBoundingClientRect().height > 0) break;
+      // 从 iframe 往上找第一个「非表格布局 + 有实际尺寸」的祖先，通常是 DIV.MacPlayer
+      var box = ifr.parentElement, guard = 0;
+      while (box && box !== pd.body && guard++ < 12) {
+        if (!isTableish(box) && box.getBoundingClientRect().height > 0) break;
         box = box.parentElement;
       }
-      if (!box || box === pd.body) box = ifr.parentElement;
+      if (!box || box === pd.body || isTableish(box)) box = ifr.parentElement;
       return { doc: pd, iframe: ifr, box: box };
     } catch (e) {
       return null;   // 跨域，拿不到
+    }
+  }
+
+  /** 改一个元素的内联样式并登记原值，退出时逐字还原 */
+  function patch(mods, el, props) {
+    if (!el) return;
+    mods.push({ el: el, style: el.getAttribute('style') });
+    for (var k in props) {
+      if (props.hasOwnProperty(k)) el.style.setProperty(k, props[k], 'important');
     }
   }
 
@@ -676,28 +704,57 @@
       if (hostCtx) {
         // 同源：把外层容器改成铺满视口的固定层
         var box = hostCtx.box, ifr = hostCtx.iframe, pd = hostCtx.doc;
-        hostCtx.savedBox = box.getAttribute('style');
-        hostCtx.savedIframe = ifr.getAttribute('style');
-        hostCtx.savedOverflow = pd.documentElement.style.overflow;
+        var win = pd.defaultView, mods = [];
 
-        box.style.cssText = 'position:fixed;left:0;top:0;width:100vw;height:100vh;'
-          + 'z-index:2147483000;overflow:visible;background:#000;margin:0;padding:0;'
-          + 'max-width:none;max-height:none;border:0';
-        ifr.style.cssText = 'width:100%;height:100%;border:0;display:block;'
-          + 'max-width:none;max-height:none;position:static';
-        pd.documentElement.style.overflow = 'hidden';
+        patch(mods, box, {
+          'position': 'fixed', 'left': '0', 'top': '0',
+          'width': '100vw', 'height': '100vh',
+          'z-index': String(Z_TOP), 'overflow': 'visible',
+          'background': '#000', 'margin': '0', 'padding': '0',
+          'max-width': 'none', 'max-height': 'none', 'border': '0',
+          'transform': 'none'
+        });
+        patch(mods, ifr, {
+          'width': '100%', 'height': '100%', 'border': '0',
+          'display': 'block', 'position': 'static',
+          'max-width': 'none', 'max-height': 'none'
+        });
+
+        // 把 MacPlayer 的所有层叠上下文祖先一起顶上去，否则被外层 header 盖住
+        var e = box.parentElement, guard = 0, lvl = Z_TOP - 1;
+        while (e && e !== pd.documentElement && e !== pd.body && guard++ < 20) {
+          var cs = win.getComputedStyle(e);
+          var creates = (cs.position !== 'static' && cs.zIndex !== 'auto')
+            || cs.transform !== 'none' || cs.filter !== 'none'
+            || cs.opacity !== '1' || cs.isolation === 'isolate'
+            || cs.willChange !== 'auto' || cs.contain !== 'none'
+            || cs.mixBlendMode !== 'normal';
+          if (creates) {
+            var p = { 'z-index': String(lvl--) };
+            if (cs.position === 'static') p['position'] = 'relative';
+            patch(mods, e, p);
+          }
+          e = e.parentElement;
+        }
+
+        hostCtx.mods = mods;
+        hostCtx.htmlOverflow = pd.documentElement.getAttribute('style');
+        pd.documentElement.style.setProperty('overflow', 'hidden', 'important');
       } else {
         // 跨域：只能撑满 iframe 自己，同时请外层帮忙放大
         notifyParent('webfull', { on: true });
       }
     } else {
       if (hostCtx) {
-        var b2 = hostCtx.box, i2 = hostCtx.iframe, d2 = hostCtx.doc;
-        if (hostCtx.savedBox === null) b2.removeAttribute('style');
-        else b2.setAttribute('style', hostCtx.savedBox);
-        if (hostCtx.savedIframe === null) i2.removeAttribute('style');
-        else i2.setAttribute('style', hostCtx.savedIframe);
-        d2.documentElement.style.overflow = hostCtx.savedOverflow || '';
+        var d2 = hostCtx.doc;
+        // 逆序还原（内层先还原）
+        for (var i = hostCtx.mods.length - 1; i >= 0; i--) {
+          var m = hostCtx.mods[i];
+          if (m.style === null) m.el.removeAttribute('style');
+          else m.el.setAttribute('style', m.style);
+        }
+        if (hostCtx.htmlOverflow === null) d2.documentElement.removeAttribute('style');
+        else d2.documentElement.setAttribute('style', hostCtx.htmlOverflow);
         hostCtx = null;
       } else {
         notifyParent('webfull', { on: false });
