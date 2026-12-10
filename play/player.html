@@ -233,6 +233,16 @@
   var hls = null;
   var cfg = null;
   var retryCount = 0;
+  var netFailStreak = 0;    // 连续网络失败次数（非致命）
+  var netFailTimer = null;  // 首次失败后的提示计时器
+  var bootTimer = null;     // 起播看门狗：15s 未出画面则提示
+  var slowDeadline = null;  // 慢速提示升级为错误层的截止计时器
+  var loadDeadline = null;  // 单次 load 的绝对兜底（45s 内必须有结论）
+  var stallMon = null;      // 卡死轮询定时器（每秒一次）
+  var stallLast = -1;       // 上一次轮询到的 currentTime
+  var stallHit = 0;         // 卡死重试次数
+  var stallIdle = 0;        // 连续多少秒没有前进
+  var centerIsStall = false;// 当前中央提示是不是「缓冲中」
 
   /* ============ 与苹果CMS父页通信 ============ */
   // 官方约定：parent.MacPlayer.PlayUrl / PlayLinkNext / PlayLinkPre
@@ -307,9 +317,11 @@
   function hideCenter() {
     $('center').style.display = 'none';
   }
-  function showErr(title, msg) {
+  function showErr(title, msg, canRetry) {
     $('errTitle').textContent = title || '播放失败';
     $('errMsg').textContent = msg || '';
+    var btn = $('err').querySelector('button');
+    if (btn) btn.style.display = canRetry === false ? 'none' : '';
     $('err').style.display = 'grid';
     notifyParent('error', { message: msg || title });
   }
@@ -340,6 +352,7 @@
   var segBusy = {};        // 正在下载的 url
   var segActive = 0;       // 当前并行数
   var segWait = [];        // 等待队列
+  var prefetchOn = false;  // 只在真正起播后才开启预取
 
   /** 缓存上限：超出就丢掉最早的，避免占内存 */
   function trimBuf() {
@@ -352,6 +365,9 @@
   /** 预取后续分片 */
   function paraPrefetch(curUrl) {
     if (!segList) return;
+    // 起播阶段 / 正在出错 / 用户网络慢时不要预取：
+    // 预取会和「当前要播的分片」抢同一条带宽，慢网下反而把首片拖到超时。
+    if (!prefetchOn) return;
     var i = -1;
     for (var n = 0; n < segList.length; n++) {
       if (segList[n] === curUrl) { i = n; break; }
@@ -516,15 +532,49 @@
     return (h >>> 0).toString(36);
   }
 
-  function load(url) {
+  /** 每次 load 前清空所有加载状态，避免上一集/上一次重试的状态污染
+   *
+   * keepSlow=true 用于「自动重载恢复」：此时 slowTipShown / slowDeadline 必须保留，
+   * 否则每重载一次就把 25 秒截止时间重新计时，断网时会无限「正在努力加载」。
+   */
+  function resetLoadState(keepSlow) {
+    retryCount = 0;
+    netFailStreak = 0;
+    stallLast = -1;
+    stallHit = 0;
+    prefetchOn = false;
+    clearTimeout(netFailTimer); netFailTimer = null;
+    clearTimeout(bootTimer); bootTimer = null;
+    clearTimeout(loadDeadline); loadDeadline = null;
+    stallIdle = 0;
+    if (!keepSlow) {
+      slowTipShown = false;
+      clearTimeout(slowDeadline); slowDeadline = null;
+    }
+  }
+
+  function load(url, opt) {
     if (!url) {
       hideCenter();
-      showErr('未获取到播放地址', '请确认该影片的播放源已正确配置 m3u8 地址。');
+      showErr('未获取到播放地址', '请确认该影片的播放源已正确配置 m3u8 地址。', false);
       return;
     }
     destroy();
     hideErr();
+    resetLoadState(!!(opt && opt.keepSlow));
     showCenter('<div class="spin"></div>');
+
+    /* 绝对兜底：不管 hls 报不报错、事件触不触发，45 秒内必须有结论。
+     * 这是最后一道防线 —— 前面的看门狗都依赖事件或 currentTime，
+     * 而实测「断网 + 自动重载」这种组合下两者都可能不出现。 */
+    clearTimeout(loadDeadline);
+    loadDeadline = setTimeout(function () {
+      if (video.readyState >= 3 && video.currentTime > 0) return;
+      if ($('err').style.display === 'grid') return;
+      hideCenter();
+      showErr('加载超时',
+        '片源长时间无响应。可能是网络不稳定、资源站限流，或地址已失效。', true);
+    }, 45000);
 
     var t = getTitle();
     if (t) { $('title').textContent = t; $('topbar').classList.add('show'); }
@@ -560,7 +610,7 @@
         hideCenter();
       } else {
         hideCenter();
-        showErr('浏览器不支持 HLS', '请使用 Chrome / Edge / Firefox 或 Safari 最新版本。');
+        showErr('浏览器不支持 HLS', '请使用 Chrome / Edge / Firefox 或 Safari 最新版本。', false);
       }
       return;
     }
@@ -590,22 +640,122 @@
     });
 
     hls.on(Hls.Events.ERROR, function (_, data) {
-      if (!data.fatal) return;
+      var detail = data.details || 'unknown';
+
+      /* ---- 非致命错误：不能直接 return ----
+       *
+       * 慢网下 hls.js 报的是 fragLoadTimeOut / fragLoadError，但 fatal=false，
+       * 它自己会重试。问题是我们完全不响应，用户看到的就是「一直转圈 / 黑屏」，
+       * 没有任何提示，只能干等。这里加一个「持续失败」的兜底计时：
+       * 只要分片连续失败超过阈值，就主动给提示并降级重试。
+       */
+      if (!data.fatal) {
+        if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+          netFailStreak++;
+          // 浏览器明确报告离线：不用等 8 次，直接给结论
+          if (!navigator.onLine && netFailStreak >= 2 && !slowTipShown) {
+            hideCenter();
+            showErr('网络已断开',
+              '当前设备没有网络连接，请检查网络后点下方按钮重新加载。', true);
+            return;
+          }
+          if (netFailStreak === 1) {
+            // 第一次失败就开始计时，超时仍未恢复则提示
+            clearTimeout(netFailTimer);
+            netFailTimer = setTimeout(function () {
+              if (!video.currentTime && video.readyState < 3) {
+                showSlowTip();
+              }
+            }, 12000);
+          }
+          /* 连续 8 次网络失败：
+           * - 浏览器报告离线（拔网线 / 关 WiFi）→ 不要重载，重载只会让画面归零、
+           *   进度全丢，而且必然还是失败。直接交给卡死检测/绝对兜底去报错。
+           * - 在线但抖动 → 提示 + 从头重载一次（清掉坏掉的分片请求队列）。
+           */
+          if (netFailStreak >= 8 && !slowTipShown && navigator.onLine) {
+            showSlowTip();
+            hardReload();
+          }
+        }
+        return;
+      }
+
+      /* ---- 致命错误 ---- */
       if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
-        if (retryCount < 3) {
+        // 区分「源站真的挂了」和「网络慢 / 抖动」：先多给几次机会
+        if (retryCount < 5) {
           retryCount++;
-          setTimeout(function () { if (hls) hls.startLoad(); }, 800 * retryCount);
+          var delay = Math.min(4000, 600 * retryCount * retryCount);
+          setTimeout(function () { if (hls) { try { hls.startLoad(); } catch (e) {} } }, delay);
         } else {
           hideCenter();
-          showErr('网络错误', '视频加载失败，可能是资源站限流或地址已失效。');
+          showErr('网络错误',
+            '视频加载失败（' + detail + '）。可能是网络不稳定、资源站限流，或地址已失效。',
+            true);
         }
       } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
         try { hls.recoverMediaError(); } catch (e) {}
       } else {
         hideCenter();
-        showErr('播放失败', '错误类型：' + (data.details || 'unknown'));
+        showErr('播放失败', '错误类型：' + detail, true);
       }
     });
+
+    /* 起播看门狗：分片迟迟不来时，明确告诉用户在等什么，而不是无声黑屏 */
+    clearTimeout(bootTimer);
+    bootTimer = setTimeout(function () {
+      if (video.readyState < 3 && !video.currentTime) {
+        showSlowTip();
+      }
+    }, 15000);
+  }
+
+  /* ---- 慢速/失败提示：不弹全屏错误层，用中央文字，避免误判为「挂了」 ---- */
+  var slowTipShown = false;
+  function showSlowTip() {
+    if (slowTipShown) return;
+    slowTipShown = true;
+    showCenter('<div class="msg"><b>正在努力加载…</b>'
+      + '片源响应较慢或网络不稳定，请稍候。<br>'
+      + '<span style="color:#8b95a8;font-size:11.5px">长时间无反应可点右上角重试</span></div>');
+    // 提示出现后 25 秒仍未出画面，才真正判定失败
+    clearTimeout(slowDeadline);
+    slowDeadline = setTimeout(function () {
+      if (video.readyState < 3 && !video.currentTime) {
+        hideCenter();
+        showErr('加载超时',
+          '片源长时间无响应。可能是网络不稳定、资源站限流，或地址已失效。',
+          true);
+      }
+    }, 25000);
+  }
+
+  /* ---- 彻底重载：销毁当前 hls 实例，从头再来 ----
+   * 注意 hardReloaded 不能在 resetLoadState() 里重置，否则 load() 会把它清掉，
+   * 变成「8 次失败 → 重载 → 8 次失败 → 重载」的无限循环。
+   * 再加一个页面级总次数上限兜底，最多自动重载 2 次。
+   */
+  var hardReloaded = false;
+  var hardReloadCount = 0;
+  function hardReload() {
+    // 先判总次数，再判单次标记 —— 顺序反了会导致第二次重载被静默挡掉，
+    // 既不重载也不报错，用户就卡在「正在努力加载」里。
+    if (hardReloadCount >= 2) {
+      if (hardReloaded) return;
+      hardReloaded = true;
+      hideCenter();
+      showErr('播放失败',
+        '多次自动重试仍无法加载。请检查网络后点下方按钮重新加载。', true);
+      return;
+    }
+    if (hardReloaded) return;
+    hardReloaded = true;
+    hardReloadCount++;
+    retryCount = 0;
+    netFailStreak = 0;
+    // keepSlow=true：保留「慢速提示」的 25 秒截止计时，不重新计时
+    setTimeout(function () { load(getPlayUrl(), { keepSlow: true }); }, 600);
   }
 
   /* ============ UI 控制 ============ */
@@ -944,9 +1094,26 @@
   // 视频事件
   video.addEventListener('play', function () { syncPlayIcon(); showCtrl(); });
   video.addEventListener('pause', function () { syncPlayIcon(); showCtrl(); });
-  video.addEventListener('waiting', function () { showCenter('<div class="spin"></div>'); });
+  video.addEventListener('waiting', function () {
+    // 已经给过「正在努力加载…」的文字提示时不要用转圈把它盖掉
+    if (slowTipShown) return;
+    if (!video.currentTime) showCenter('<div class="spin"></div>');
+  });
   video.addEventListener('playing', function () {
     hideCenter(); hideErr();
+    // 真的出画面了：清空所有失败计数与看门狗，允许下一次卡顿重新提示
+    netFailStreak = 0;
+    slowTipShown = false;
+    hardReloaded = false;
+    hardReloadCount = 0;
+    clearTimeout(netFailTimer); netFailTimer = null;
+    clearTimeout(bootTimer); bootTimer = null;
+    clearTimeout(slowDeadline); slowDeadline = null;
+    clearTimeout(loadDeadline); loadDeadline = null;
+    stallHit = 0;
+    stallIdle = 0;
+    prefetchOn = true;   // 出画面了，带宽有余量，开始预取后续分片
+    startStallMonitor();
     sessionStorage.removeItem('mp_retried');
   });
   var progRestored = false;
@@ -955,7 +1122,10 @@
     if (!progRestored && progKey) { progRestored = true; restoreProgress(); }
   });
   video.addEventListener('error', function () {
-    if (!video.src) return;
+    // hls.js 模式下 video.src 为空，错误挂在 hls 实例上；
+    // 这里只在「原生 src 播放」时兜底，且必须真有 video.error 才报
+    if (!video.src && !video.error) return;
+    if (!video.error) return;
 
     // 如果是从进度记录恢复的位置加载失败，清掉进度从头来（只重试一次）
     var saved = progKey ? LS.get(progKey, 0) : 0;
@@ -967,7 +1137,14 @@
     }
 
     hideCenter();
-    showErr('播放出错', '视频源无法加载，请检查地址是否有效或稍后重试。');
+    var code = video.error ? video.error.code : 0;
+    var map = {
+      1: '播放被中止。',
+      2: '网络中断，无法继续下载视频。',
+      3: '视频解码失败，可能是文件损坏或格式不支持。',
+      4: '视频地址无法访问（可能已失效或源站拒绝访问）。'
+    };
+    showErr('播放出错', (map[code] || '视频源无法加载。') + ' 可点下方按钮重试。', true);
   });
   video.addEventListener('ended', function () {
     // 自动连播
@@ -992,6 +1169,59 @@
       $('pbuf').style.width = ((end / d) * 100) + '%';
     }
   });
+
+  /* ---- 播放中卡死检测 ----
+   * 断网/限流时 currentTime 会停住不再前进，但 video 既不报 error 也不触发 ended，
+   * 表现就是画面定格 + 一直转圈。注意：卡死时 timeupdate 本身也不触发，
+   * 所以这里必须用独立的 1 秒轮询，不能挂在 timeupdate 上。
+   */
+  function startStallMonitor() {
+    if (stallMon) return;
+    stallMon = setInterval(function () {
+      if (video.paused || video.ended || video.seeking) { stallIdle = 0; stallLast = -1; return; }
+      var c = video.currentTime || 0;
+      if (c !== stallLast) {
+        stallLast = c;
+        stallIdle = 0;
+        stallHit = 0;                 // 恢复推进 = 恢复正常
+        if ($('center').style.display === 'grid' && centerIsStall) hideCenter();
+        return;
+      }
+      stallIdle++;
+      if (stallIdle >= 8) { stallIdle = 0; onStall(); }
+    }, 1000);
+  }
+
+  function onStall() {
+    if (video.paused || video.ended) return;
+    // 浏览器明确离线：一次就够，不用磨三轮 24 秒
+    if (!navigator.onLine) {
+      stallHit = 0; stallIdle = 0; centerIsStall = false;
+      hideCenter();
+      showErr('网络已断开',
+        '当前设备没有网络连接，播放已中断。请检查网络后点下方按钮重新加载。', true);
+      return;
+    }
+    stallHit++;
+    if (stallHit >= 3) {
+      // 连续 3 次（约 24 秒）都没能恢复，判定失败
+      stallHit = 0;
+      stallIdle = 0;
+      centerIsStall = false;
+      hideCenter();
+      showErr('播放中断',
+        '视频长时间无法继续加载。可能是网络不稳定、资源站限流，或地址已失效。', true);
+      return;
+    }
+    centerIsStall = true;
+    showCenter('<div class="msg"><b>缓冲中…</b>'
+      + '网络较慢或片源响应迟缓，正在自动重试。<br>'
+      + '<span style="color:#8b95a8;font-size:11.5px">第 ' + stallHit + '/3 次尝试</span></div>');
+    // 让 hls 重新拉取当前分片
+    if (hls) {
+      try { hls.startLoad(); } catch (e) {}
+    }
+  }
 
   // 双击全屏 / 单击播放暂停
   var clickTimer = null;
@@ -1092,6 +1322,8 @@
   window.MACP = {
     retry: function () {
       retryCount = 0;
+      hardReloaded = false;
+      hardReloadCount = 0;
       hideErr();
       load(getPlayUrl());
     },
@@ -1110,7 +1342,7 @@
       if (u) { load(u); return; }
       if (++tries > 20) {
         hideCenter();
-        showErr('未获取到播放地址', '页面未传入有效的 m3u8 地址。请检查苹果CMS 的播放器配置。');
+        showErr('未获取到播放地址', '页面未传入有效的 m3u8 地址。请检查苹果CMS 的播放器配置。', false);
         return;
       }
       setTimeout(wait, 150);
